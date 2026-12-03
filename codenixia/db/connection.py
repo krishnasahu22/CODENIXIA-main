@@ -13,6 +13,7 @@ from codenixia.db.gsheets_backend import (
     GoogleSheetsClient,
     GoogleSheetsDatabase,
     extract_spreadsheet_id,
+    parse_service_account_info,
 )
 from codenixia.db.local_mongo import ensure_local_mongod_running
 
@@ -60,6 +61,21 @@ class DatabaseManager:
             return "mongodb"
         return "gsheets"
 
+    def _gsheets_permission_message(self) -> str:
+        """Build a clear diagnostic message when Google Sheets returns 403 PermissionError."""
+        client_email = ""
+        try:
+            info = parse_service_account_info(self.service_account_json)
+            client_email = str(info.get("client_email") or "").strip()
+        except Exception:
+            pass
+        email_hint = f"'{client_email}'" if client_email else "your Service Account's `client_email`"
+        return (
+            f"Google Sheets permission denied (403). Make sure: "
+            f"(1) you clicked Share on the Google Sheet and added {email_hint} as Editor, and "
+            "(2) the Google Sheets API is enabled in your Google Cloud project."
+        )
+
     @property
     def client(self) -> Any:
         """Return an active database client or raise DatabaseConnectionError."""
@@ -84,6 +100,10 @@ class DatabaseManager:
                     spreadsheet_id=self.spreadsheet_id,
                     service_account_json=self.service_account_json,
                 )
+            except PermissionError as exc:
+                raise DatabaseConnectionError(
+                    self._gsheets_permission_message()
+                ) from exc
             except SpreadsheetNotFound as exc:
                 raise DatabaseConnectionError(
                     "Google Sheet not found or access denied. Verify the Spreadsheet ID/URL "
@@ -95,8 +115,9 @@ class DatabaseManager:
                     f"Google Sheets API error: {exc}"
                 ) from exc
             except Exception as exc:
+                detail = str(exc).strip() or type(exc).__name__
                 raise DatabaseConnectionError(
-                    f"Failed to initialize Google Sheets database: {exc}"
+                    f"Failed to initialize Google Sheets database: {detail}"
                 ) from exc
             return self._client
 
@@ -142,6 +163,8 @@ class DatabaseManager:
             return True, f"Connected to MongoDB database '{self.db_name}'."
         except DatabaseConnectionError as exc:
             return False, str(exc)
+        except PermissionError:
+            return False, self._gsheets_permission_message()
         except SpreadsheetNotFound:
             return (
                 False,
@@ -190,6 +213,10 @@ class DatabaseManager:
 
             target_db["app_settings"].create_index([("key", ASCENDING)], unique=True)
             self._indexes_initialized = True
+        except PermissionError as exc:
+            raise DatabaseConnectionError(
+                self._gsheets_permission_message()
+            ) from exc
         except (PyMongoError, GSpreadException, ValueError) as exc:
             raise DatabaseConnectionError(
                 f"Failed to verify database schema/indexes: {exc}"

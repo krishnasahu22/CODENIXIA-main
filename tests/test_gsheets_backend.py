@@ -291,3 +291,30 @@ def test_streamlit_app_runs_end_to_end_on_gsheets() -> None:
     user_rows = adapter.get_values("users")
     assert len(user_rows) == 2  # header + 1 admin row
     assert "krish@gsheets.test" in user_rows[1]
+
+
+def test_gsheets_permission_error_surfaces_client_email(monkeypatch) -> None:
+    def _raise_permission_error(*args, **kwargs):
+        raise PermissionError()
+
+    monkeypatch.setattr(
+        "codenixia.db.gsheets_backend.GspreadSpreadsheetAdapter",
+        _raise_permission_error,
+    )
+    sa_json = json.dumps(
+        {
+            "type": "service_account",
+            "client_email": "bot@sodium-project.iam.gserviceaccount.com",
+            "private_key": "-----BEGIN PRIVATE KEY-----\nABC\n-----END PRIVATE KEY-----\n",
+        }
+    )
+    mgr = DatabaseManager(
+        backend="gsheets",
+        spreadsheet_id="1eZEDOHXObPgHhxuXLUMp4nuVJbCJj8hYDhWrnCbBo0c",
+        service_account_json=sa_json,
+    )
+    ok, msg = mgr.ping()
+    assert ok is False
+    assert "bot@sodium-project.iam.gserviceaccount.com" in msg
+    assert "Editor" in msg
+
